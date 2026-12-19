@@ -147,8 +147,8 @@ export default new Vuex.Store({
               book.durChapterTitle !== null
                 ? book.durChapterTitle
                 : prev.durChapterTitle,
-            kind: book.kind || prev.kind,
-            intro: book.intro || prev.intro,
+            kind: typeof book.kind !== "undefined" ? book.kind : prev.kind,
+            intro: typeof book.intro !== "undefined" ? book.intro : prev.intro,
             lastCheckTime: book.lastCheckTime || prev.lastCheckTime,
             latestChapterTitle:
               typeof book.latestChapterTitle !== "undefined" &&

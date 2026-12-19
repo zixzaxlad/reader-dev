@@ -1174,12 +1174,6 @@ export default {
       }
       this.onSourceFileChange(event, isRssSource);
     });
-    eventBus.$on("editBook", (book, isAdd, onSuccess) => {
-      if (this._inactive) {
-        return;
-      }
-      this.editBook(book, isAdd, onSuccess);
-    });
   },
   activated() {
     document.title = "阅读";
@@ -1561,58 +1555,11 @@ export default {
       );
     },
     editBook(book, isAdd, onSuccess) {
-      if (!book || !book.name || !book.bookUrl || !book.origin) {
+      if (!book || !book.bookUrl || !book.origin) {
         this.$message.error("书籍信息错误");
         return;
       }
-      const bookInfo = { ...book };
-      delete bookInfo["variableMap$delegate"];
-      eventBus.$emit(
-        "showEditor",
-        isAdd ? "保存书籍" : "编辑书籍",
-        JSON.stringify(bookInfo, null, 4),
-        async (content, close) => {
-          try {
-            const newBook = JSON.parse(content);
-            if (!newBook.name) {
-              this.$message.error("书籍名称不能为空");
-              return;
-            }
-            if (!newBook.bookUrl) {
-              this.$message.error("书籍链接不能为空");
-              return;
-            }
-            if (!newBook.origin) {
-              this.$message.error("书籍来源不能为空");
-              return;
-            }
-            if (isAdd) {
-              const res = await this.$confirm(
-                "加入书架之后才能编辑书籍信息, 是否加入书架?",
-                "提示",
-                {
-                  confirmButtonText: "确定",
-                  cancelButtonText: "取消",
-                  type: "warning"
-                }
-              ).catch(() => {
-                return false;
-              });
-              if (!res) {
-                return;
-              }
-            }
-            this.saveBook(newBook, false, true).then(() => {
-              close();
-              if (onSuccess) {
-                onSuccess();
-              }
-            });
-          } catch (e) {
-            this.$message.error("书籍信息必须是JSON格式");
-          }
-        }
-      );
+      eventBus.$emit("editBook", book, isAdd, onSuccess);
     },
     currentDateTime() {
       const now = new Date();

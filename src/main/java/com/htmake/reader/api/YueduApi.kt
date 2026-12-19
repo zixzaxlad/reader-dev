@@ -165,6 +165,7 @@ class YueduApi : RestVerticle() {
         router.get("/reader3/getBookshelf").coroutineHandler { bookController.getBookshelf(it) }
         router.get("/reader3/getShelfBook").coroutineHandler { bookController.getShelfBook(it) }
         router.post("/reader3/saveBook").coroutineHandler { bookController.saveBook(it) }
+        router.post("/reader3/updateBookInfo").coroutineHandler { bookController.updateBookInfo(it) }
         router.post("/reader3/deleteBook").coroutineHandler { bookController.deleteBook(it) }
         router.post("/reader3/deleteBooks").coroutineHandler { bookController.deleteBooks(it) }
 

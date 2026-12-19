@@ -40,7 +40,7 @@
         </el-table-column>
         <el-table-column
           property="name"
-          label="书名名"
+          label="书名"
           min-width="100"
           :fixed="$store.state.miniInterface"
         >
@@ -247,6 +247,17 @@ export default {
     window.cacheEventSource = window.cacheEventSource || {};
     window.cacheRequestHandle = window.cacheRequestHandle || {};
     window.bookManageComp = this;
+    this._onBookInfoUpdated = () => {
+      if (this.show) {
+        this.loadBookCacheInfo();
+      }
+    };
+    eventBus.$on("bookInfoUpdated", this._onBookInfoUpdated);
+  },
+  beforeDestroy() {
+    if (this._onBookInfoUpdated) {
+      eventBus.$off("bookInfoUpdated", this._onBookInfoUpdated);
+    }
   },
   watch: {
     show(isVisible) {

@@ -76,6 +76,13 @@
 
     <BookInfo v-model="showBookInfoDialog" />
 
+    <BookEdit
+      v-model="showBookEditDialog"
+      :book="editBookTarget"
+      :isAdd="isAddEditBook"
+      :onSuccess="editBookOnSuccess"
+    />
+
     <UserManage v-model="showUserManageDialog" />
 
     <AddUser v-model="showAddUserDialog" />
@@ -112,6 +119,7 @@ import ReplaceRule from "./components/ReplaceRule.vue";
 import ReplaceRuleForm from "./components/ReplaceRuleForm.vue";
 import BookManage from "./components/BookManage.vue";
 import BookInfo from "./components/BookInfo.vue";
+import BookEdit from "./components/BookEdit.vue";
 import UserManage from "./components/UserManage.vue";
 import AddUser from "./components/AddUser.vue";
 import BookGroup from "./components/BookGroup.vue";
@@ -190,6 +198,7 @@ export default {
     ReplaceRuleForm,
     BookManage,
     BookInfo,
+    BookEdit,
     UserManage,
     AddUser,
     BookGroup,
@@ -221,6 +230,11 @@ export default {
       showBookManageDialog: false,
 
       showBookInfoDialog: false,
+
+      showBookEditDialog: false,
+      editBookTarget: {},
+      isAddEditBook: false,
+      editBookOnSuccess: null,
 
       showUserManageDialog: false,
       showAddUserDialog: false,
@@ -335,6 +349,19 @@ export default {
     eventBus.$on("showBookInfoDialog", book => {
       this.showBookInfo = book;
       this.showBookInfoDialog = true;
+    });
+    eventBus.$on("editBook", (book, isAdd, onSuccess) => {
+      if (!book || !book.bookUrl || !book.origin) {
+        this.$message.error("书籍信息错误");
+        return;
+      }
+      this.editBookTarget = { ...book };
+      this.isAddEditBook = !!isAdd;
+      this.editBookOnSuccess = onSuccess || null;
+      this.showBookEditDialog = true;
+    });
+    eventBus.$on("editBookJson", (book, isAdd, onSuccess) => {
+      this.openBookJsonEditor(book, isAdd, onSuccess);
     });
     eventBus.$on("showUserManageDialog", () => {
       this.showUserManageDialog = true;
@@ -799,19 +826,27 @@ export default {
         refresh
       );
     },
-    async clearBookLocalCache(book, oldBookUrl) {
+    async clearBookLocalCache(book, oldBookUrl, oldName, oldAuthor) {
       if (!book || !window.$cacheStorage) {
         return;
       }
       const urls = [book.bookUrl, oldBookUrl].filter(
         (v, i, arr) => v && arr.indexOf(v) === i
       );
+      const nameAuthorPairs = [[book.name, book.author || ""]];
+      if (
+        typeof oldName === "string" &&
+        (oldName !== book.name || (oldAuthor || "") !== (book.author || ""))
+      ) {
+        nameAuthorPairs.push([oldName, oldAuthor || ""]);
+      }
       const prefixes = [];
       urls.forEach(url => {
-        const base =
-          "localCache@" + book.name + "_" + (book.author || "") + "@" + url;
-        prefixes.push(base + "@chapterList");
-        prefixes.push(base + "@chapterContent-");
+        nameAuthorPairs.forEach(([name, author]) => {
+          const base = "localCache@" + name + "_" + author + "@" + url;
+          prefixes.push(base + "@chapterList");
+          prefixes.push(base + "@chapterContent-");
+        });
       });
       const keysToRemove = [];
       try {
@@ -828,6 +863,194 @@ export default {
       } catch (e) {
         // ignore cache iteration errors
       }
+    },
+    async handleBookInfoUpdated(data) {
+      if (!data) {
+        return;
+      }
+      const book = data.book || data;
+      const oldBookUrl = data.oldBookUrl || book.bookUrl;
+      const oldName =
+        typeof data.oldName === "string" ? data.oldName : book.name;
+      const oldAuthor =
+        typeof data.oldAuthor === "string" ? data.oldAuthor : book.author;
+      const urlChanged = oldBookUrl !== book.bookUrl;
+      const nameAuthorChanged =
+        oldName !== book.name || (oldAuthor || "") !== (book.author || "");
+      const tocRuleChanged = !!data.tocRuleChanged;
+
+      if (urlChanged || nameAuthorChanged || tocRuleChanged) {
+        await this.clearBookLocalCache(book, oldBookUrl, oldName, oldAuthor);
+      }
+
+      this.$store.commit("updateShelfBook", { ...book, oldBookUrl });
+      if (
+        this.showBookInfo &&
+        (this.showBookInfo.bookUrl === oldBookUrl ||
+          this.showBookInfo.bookUrl === book.bookUrl)
+      ) {
+        this.showBookInfo = book;
+      }
+
+      // Sync readingBook in store & localStorage even if Reader view is not mounted
+      const currentReading = this.$store.getters.readingBook;
+      if (
+        currentReading &&
+        (currentReading.bookUrl === oldBookUrl ||
+          currentReading.bookUrl === book.bookUrl)
+      ) {
+        const nextReadingBook = {
+          ...currentReading,
+          name: book.name,
+          author: book.author,
+          bookUrl: book.bookUrl,
+          originName: book.originName,
+          tocUrl: book.tocUrl,
+          kind: book.kind,
+          group: book.group,
+          intro: book.intro,
+          coverUrl: book.customCoverUrl || book.coverUrl,
+          latestChapterTitle: book.latestChapterTitle,
+          totalChapterNum: book.totalChapterNum,
+          index:
+            typeof book.durChapterIndex === "number"
+              ? book.durChapterIndex
+              : currentReading.index
+        };
+        if (Array.isArray(data.chapters) && data.chapters.length) {
+          nextReadingBook.catalog = data.chapters;
+        }
+        this.$store.commit("setReadingBook", nextReadingBook);
+      }
+
+      if (nameAuthorChanged || data.migratedBookmarks > 0 || tocRuleChanged) {
+        await this.loadBookmarks(true);
+      }
+
+      if (urlChanged || nameAuthorChanged || tocRuleChanged) {
+        eventBus.$emit("bookSourceUpdated", {
+          ...data,
+          book,
+          oldBookUrl,
+          metadataOnly: !urlChanged && !tocRuleChanged
+        });
+      }
+      eventBus.$emit("bookInfoUpdated", { ...data, book, oldBookUrl });
+
+      const parts = [];
+      if (data.folderRenamed) {
+        parts.push("已同步重命名书籍文件夹");
+      }
+      if (data.migratedBookmarks > 0) {
+        parts.push(`已迁移 ${data.migratedBookmarks} 个书签`);
+      }
+      if (tocRuleChanged) {
+        const oldCount =
+          typeof data.oldChapterCount === "number"
+            ? data.oldChapterCount
+            : null;
+        const newCount =
+          typeof data.newChapterCount === "number"
+            ? data.newChapterCount
+            : book.totalChapterNum;
+        if (oldCount !== null && typeof newCount === "number") {
+          parts.push(`章节 ${oldCount} → ${newCount}`);
+        }
+        if (data.totalBookmarks > 0) {
+          let bmMsg = `已重定位 ${data.remappedBookmarks}/${data.totalBookmarks} 个书签`;
+          if (data.unmatchedBookmarks > 0) {
+            bmMsg += `（${data.unmatchedBookmarks} 个未匹配）`;
+          }
+          parts.push(bmMsg);
+        }
+        if (data.progressRemapped) {
+          parts.push("阅读进度已同步校正");
+        }
+      }
+      const summary = parts.length ? "：" + parts.join("，") : "";
+      this.$message.success("修改书籍成功" + summary, 2500);
+    },
+    openBookJsonEditor(book, isAdd, onSuccess) {
+      if (!book || !book.bookUrl || !book.origin) {
+        this.$message.error("书籍信息错误");
+        return;
+      }
+      const originalBookUrl = book.bookUrl;
+      const bookInfo = { ...book };
+      delete bookInfo["variableMap$delegate"];
+      eventBus.$emit(
+        "showEditor",
+        isAdd ? "保存书籍" : "编辑书籍 (JSON)",
+        JSON.stringify(bookInfo, null, 4),
+        async (content, close) => {
+          try {
+            const newBook = JSON.parse(content);
+            if (!newBook.name) {
+              this.$message.error("书籍名称不能为空");
+              return;
+            }
+            if (!newBook.bookUrl) {
+              this.$message.error("书籍链接不能为空");
+              return;
+            }
+            if (!newBook.origin) {
+              this.$message.error("书籍来源不能为空");
+              return;
+            }
+            if (isAdd) {
+              const res = await this.$confirm(
+                "加入书架之后才能编辑书籍信息, 是否加入书架?",
+                "提示",
+                {
+                  confirmButtonText: "确定",
+                  cancelButtonText: "取消",
+                  type: "warning"
+                }
+              ).catch(() => false);
+              if (!res) return;
+              Axios.post(this.api + "/saveBook", newBook).then(
+                resp => {
+                  if (resp.data.isSuccess) {
+                    this.$message.success("加入书架成功");
+                    this.loadBookShelf(true);
+                    close();
+                    if (onSuccess) onSuccess(resp.data.data);
+                  }
+                },
+                error => {
+                  this.$message.error(
+                    "加入书架失败 " + (error && error.toString())
+                  );
+                }
+              );
+              return;
+            }
+            Axios.post(
+              this.api + "/updateBookInfo",
+              {
+                ...newBook,
+                oldBookUrl: originalBookUrl
+              },
+              { timeout: 120000 }
+            ).then(
+              async resp => {
+                if (resp.data.isSuccess) {
+                  await this.handleBookInfoUpdated(resp.data.data);
+                  close();
+                  if (onSuccess) onSuccess(resp.data.data);
+                }
+              },
+              error => {
+                this.$message.error(
+                  "修改书籍失败 " + (error && error.toString())
+                );
+              }
+            );
+          } catch (e) {
+            this.$message.error("书籍信息必须是JSON格式");
+          }
+        }
+      );
     },
     async handleBookSourceUpdated(data) {
       if (!data) {

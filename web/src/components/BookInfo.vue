@@ -85,6 +85,12 @@
             @click="showSetBookGroup()"
             >设置分组</el-button
           >
+          <el-button
+            type="text"
+            class="book-prop-btn book-prop-btn-gap"
+            @click="editCurrentBook()"
+            >编辑信息</el-button
+          >
         </div>
         <div class="book-prop book-operate-zone" v-else>
           <el-tag
@@ -316,6 +322,9 @@ export default {
     },
     showSetBookGroup() {
       eventBus.$emit("showBookGroupDialog", true);
+    },
+    editCurrentBook() {
+      eventBus.$emit("editBook", this.showBookInfo, false);
     }
   }
 };

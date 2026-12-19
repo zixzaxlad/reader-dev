@@ -371,9 +371,14 @@ export default {
           : this.chapterIndex;
       const nextReadingBook = {
         ...this.$store.getters.readingBook,
+        name: updatedBook.name,
+        author: updatedBook.author,
         bookUrl: updatedBook.bookUrl,
         originName: updatedBook.originName,
         tocUrl: updatedBook.tocUrl,
+        kind: updatedBook.kind,
+        group: updatedBook.group,
+        intro: updatedBook.intro,
         coverUrl: updatedBook.customCoverUrl || updatedBook.coverUrl,
         latestChapterTitle: updatedBook.latestChapterTitle,
         totalChapterNum: updatedBook.totalChapterNum,
@@ -388,6 +393,13 @@ export default {
         return;
       }
       this.lastReadingBook = this.$store.getters.readingBook;
+      if (this.title) {
+        document.title =
+          this.$store.getters.readingBook.name + " - " + this.title;
+      }
+      if (data.metadataOnly) {
+        return;
+      }
       this.popCataVisible = false;
       this.tryRefresh = false;
       if (this.isScrollRead) {
