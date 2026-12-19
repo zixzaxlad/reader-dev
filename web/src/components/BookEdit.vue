@@ -51,32 +51,6 @@
               clearable
             ></el-input>
           </div>
-          <div class="field-row">
-            <span class="field-label">分组：</span>
-            <el-select
-              v-model="selectedGroups"
-              size="small"
-              multiple
-              filterable
-              collapse-tags
-              placeholder="未分组"
-              class="group-select"
-            >
-              <el-option
-                v-for="bookGroup in bookGroupSetList"
-                :key="'edit-group-' + bookGroup.groupId"
-                :label="bookGroup.groupName"
-                :value="bookGroup.groupId"
-              ></el-option>
-            </el-select>
-            <el-button
-              type="text"
-              size="mini"
-              class="inline-action-btn"
-              @click="openGroupManage"
-              >管理</el-button
-            >
-          </div>
           <div class="cover-actions" v-if="form.customCoverUrl">
             <el-button
               type="text"
@@ -100,36 +74,27 @@
       </div>
 
       <div class="section-block">
-        <div class="section-title">标签 / 分类</div>
-        <div class="tag-editor">
-          <el-tag
-            v-for="(tag, idx) in kindTags"
-            :key="'kind-tag-' + idx"
-            size="small"
-            closable
-            :effect="$store.getters.isNight ? 'dark' : 'light'"
-            class="kind-tag"
-            @close="removeKindTag(idx)"
-            >{{ tag }}</el-tag
-          >
-          <el-input
-            v-if="tagInputVisible"
-            ref="tagInputRef"
-            v-model="tagInputValue"
-            size="mini"
-            class="tag-input"
-            placeholder="输入标签后回车"
-            @keyup.enter.native="confirmKindTag"
-            @blur="confirmKindTag"
-          ></el-input>
-          <el-button
-            v-else
-            size="mini"
-            class="add-tag-btn"
-            @click="showTagInput"
-            >+ 添加标签</el-button
+        <div class="section-title-row">
+          <span class="section-title">分组</span>
+          <el-button type="text" size="mini" @click="openGroupManage"
+            >管理分组</el-button
           >
         </div>
+        <el-select
+          v-model="selectedGroups"
+          size="small"
+          multiple
+          filterable
+          placeholder="未分组（可多选）"
+          class="group-select-full"
+        >
+          <el-option
+            v-for="bookGroup in bookGroupSetList"
+            :key="'edit-group-' + bookGroup.groupId"
+            :label="bookGroup.groupName"
+            :value="bookGroup.groupId"
+          ></el-option>
+        </el-select>
       </div>
 
       <div class="section-block" v-if="isShowTocRule">
@@ -247,9 +212,6 @@ export default {
       form: {},
       originalBook: {},
       selectedGroups: [],
-      kindTags: [],
-      tagInputVisible: false,
-      tagInputValue: "",
       selectedPresetRule: "",
       previewChapters: null,
       previewLoading: false,
@@ -332,8 +294,6 @@ export default {
         this.previewChapters = null;
         this.previewLoading = false;
         this.saving = false;
-        this.tagInputVisible = false;
-        this.tagInputValue = "";
       }
     }
   },
@@ -346,7 +306,6 @@ export default {
         ...src,
         name: src.name || "",
         author: src.author || "",
-        kind: src.kind || "",
         intro: src.intro || "",
         tocUrl: src.tocUrl || "",
         customCoverUrl: src.customCoverUrl || ""
@@ -356,11 +315,6 @@ export default {
       this.selectedGroups = this.bookGroupSetList
         .filter(g => (g.groupId & groupMask) !== 0)
         .map(g => g.groupId);
-      // Populate kind tags
-      this.kindTags = (src.kind || "")
-        .split(/[,，]/)
-        .map(v => v.trim())
-        .filter(Boolean);
       // Sync preset rule dropdown if current tocUrl matches one
       const matchedRule = this.tocRuleList.find(
         r => r.rule === this.form.tocUrl
@@ -406,33 +360,6 @@ export default {
     },
     resetCustomCover() {
       this.$set(this.form, "customCoverUrl", "");
-    },
-    showTagInput() {
-      this.tagInputVisible = true;
-      this.$nextTick(() => {
-        if (this.$refs.tagInputRef && this.$refs.tagInputRef.$refs.input) {
-          this.$refs.tagInputRef.$refs.input.focus();
-        }
-      });
-    },
-    confirmKindTag() {
-      const raw = (this.tagInputValue || "").trim();
-      if (raw) {
-        const parts = raw
-          .split(/[,，]/)
-          .map(v => v.trim())
-          .filter(Boolean);
-        parts.forEach(tag => {
-          if (!this.kindTags.includes(tag)) {
-            this.kindTags.push(tag);
-          }
-        });
-      }
-      this.tagInputVisible = false;
-      this.tagInputValue = "";
-    },
-    removeKindTag(index) {
-      this.kindTags.splice(index, 1);
     },
     onPresetRuleChange(val) {
       if (val) {
@@ -501,13 +428,9 @@ export default {
     },
     async submitEdit() {
       if (this.saving) return;
-      if (this.tagInputVisible && this.tagInputValue.trim()) {
-        this.confirmKindTag();
-      }
       if (!this.validateForm()) return;
 
       const groupMask = this.selectedGroups.reduce((acc, id) => acc | id, 0);
-      const kindStr = this.kindTags.join(",");
       const trimmedName = (this.form.name || "").trim();
       const trimmedAuthor = (this.form.author || "").trim();
 
@@ -527,8 +450,7 @@ export default {
           ...this.form,
           name: trimmedName,
           author: trimmedAuthor,
-          group: groupMask,
-          kind: kindStr
+          group: groupMask
         };
         this.saving = true;
         Axios.post(this.api + "/saveBook", bookToSave).then(
@@ -556,7 +478,6 @@ export default {
         name: trimmedName,
         author: trimmedAuthor,
         group: groupMask,
-        kind: kindStr,
         intro: this.form.intro || "",
         customCoverUrl: this.form.customCoverUrl || ""
       };
@@ -642,11 +563,12 @@ export default {
     flex: 1;
     margin-left: 16px;
     min-width: 0;
+    padding-top: 8px;
 
     .field-row {
       display: flex;
       align-items: center;
-      margin-bottom: 10px;
+      margin-bottom: 12px;
 
       .field-label {
         width: 48px;
@@ -654,15 +576,8 @@ export default {
         font-size: 13px;
       }
 
-      .el-input,
-      .group-select {
+      .el-input {
         flex: 1;
-      }
-
-      .inline-action-btn {
-        margin-left: 6px;
-        padding: 0 4px;
-        flex-shrink: 0;
       }
     }
 
@@ -725,25 +640,8 @@ export default {
   }
 }
 
-.tag-editor {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-
-  .kind-tag {
-    margin: 0;
-  }
-
-  .tag-input {
-    width: 130px;
-  }
-
-  .add-tag-btn {
-    height: 24px;
-    line-height: 22px;
-    padding: 0 8px;
-  }
+.group-select-full {
+  width: 100%;
 }
 
 .toc-rule-controls {

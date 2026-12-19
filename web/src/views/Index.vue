@@ -2960,13 +2960,16 @@ export default {
     box-sizing: border-box;
     background-color: #F7F7F7;
     position: relative;
+    display: flex;
+    flex-direction: column;
     padding-top: 0;
     padding-top: constant(safe-area-inset-top) !important;
     padding-top: env(safe-area-inset-top) !important;
 
     .navigation-inner-wrapper {
-      padding: 48px 36px 66px 36px;
-      height: 100%;
+      padding: 48px 36px 16px 36px;
+      flex: 1;
+      min-height: 0;
       overflow-y: auto;
       box-sizing: border-box;
     }
@@ -3077,19 +3080,20 @@ export default {
     }
 
     .bottom-icons {
-      position: absolute;
-      bottom: 30px;
-      width: 188px;
-      left: 36px;
+      flex-shrink: 0;
+      width: 100%;
+      padding: 14px 36px 24px 36px;
+      padding-bottom: calc(24px + constant(safe-area-inset-bottom));
+      padding-bottom: calc(24px + env(safe-area-inset-bottom));
+      box-sizing: border-box;
+      border-top: 1px solid rgba(0, 0, 0, 0.06);
       align-items: center;
       display: flex;
       flex-direction: row;
       justify-content: space-between;
-      pointer-events: none;
 
       .bottom-icon {
         height: 36px;
-        pointer-events: all;
         img {
           width: 36px;
           height: 36px;
@@ -3105,7 +3109,6 @@ export default {
         cursor: pointer;
         text-align: center;
         vertical-align: middle;
-        pointer-events: all;
 
         .el-icon-moon {
           color: #f7f7f7;
@@ -3119,7 +3122,7 @@ export default {
     }
 
     .setting-wrapper:nth-last-child(1) {
-      padding-bottom: 20px;
+      padding-bottom: 12px;
     }
   }
 
@@ -3315,6 +3318,10 @@ export default {
   >>>.navigation-wrapper {
     background-color: #121212;
     border-right: 1px solid #555;
+
+    .bottom-icons {
+      border-top-color: rgba(255, 255, 255, 0.08);
+    }
   }
   >>>.navigation-title {
     color: #bbb;
@@ -3520,7 +3527,7 @@ export default {
 
     >>>.navigation-wrapper {
       .navigation-inner-wrapper {
-        padding: 20px 36px 66px 36px;
+        padding: 20px 36px 16px 36px;
       }
     }
     >>>.shelf-wrapper {
