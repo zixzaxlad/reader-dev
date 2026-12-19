@@ -314,13 +314,22 @@ export default {
       if (this._inactive) {
         return;
       }
-      // console.log(this.chapterIndex, bookmark);
-      if (this.chapterIndex === bookmark.chapterIndex) {
+      const maxIdx = Math.max(0, (this.catalog || []).length - 1);
+      const targetIndex = Math.max(
+        0,
+        Math.min(bookmark.chapterIndex || 0, maxIdx)
+      );
+      if (this.chapterIndex === targetIndex) {
         this.showBookmark(bookmark);
         return;
       }
       if (this.isScrollRead) {
-        this.scrollStartChapterIndex = bookmark.chapterIndex;
+        let book = { ...this.$store.getters.readingBook };
+        book.index = targetIndex;
+        this.$store.commit("setReadingBook", book);
+        this.scrollStartChapterIndex = targetIndex;
+        this.showPrevChapterSize = 0;
+        this.showNextChapterSize = 1;
         this.computeShowChapterList().then(() => {
           this.showBookmark(bookmark);
         });
@@ -329,7 +338,77 @@ export default {
       this.$once("showContent", () => {
         this.showBookmark(bookmark);
       });
-      this.getContent(bookmark.chapterIndex);
+      this.getContent(targetIndex);
+    });
+    eventBus.$on("bookSourceUpdated", data => {
+      if (!data || !data.book) {
+        return;
+      }
+      const updatedBook = data.book;
+      const oldBookUrl = data.oldBookUrl || updatedBook.bookUrl;
+      if (this.chapterContentCache) {
+        delete this.chapterContentCache[oldBookUrl];
+        delete this.chapterContentCache[updatedBook.bookUrl];
+      }
+      const currentUrl =
+        this.$store.getters.readingBook &&
+        this.$store.getters.readingBook.bookUrl;
+      const isSameBook =
+        currentUrl === oldBookUrl || currentUrl === updatedBook.bookUrl;
+      if (!isSameBook) {
+        if (
+          this.lastReadingBook &&
+          (this.lastReadingBook.bookUrl === oldBookUrl ||
+            this.lastReadingBook.bookUrl === updatedBook.bookUrl)
+        ) {
+          this.lastReadingBook = null;
+        }
+        return;
+      }
+      const newIndex =
+        typeof updatedBook.durChapterIndex === "number"
+          ? updatedBook.durChapterIndex
+          : this.chapterIndex;
+      const nextReadingBook = {
+        ...this.$store.getters.readingBook,
+        bookUrl: updatedBook.bookUrl,
+        originName: updatedBook.originName,
+        tocUrl: updatedBook.tocUrl,
+        coverUrl: updatedBook.customCoverUrl || updatedBook.coverUrl,
+        latestChapterTitle: updatedBook.latestChapterTitle,
+        totalChapterNum: updatedBook.totalChapterNum,
+        index: newIndex
+      };
+      if (Array.isArray(data.chapters) && data.chapters.length) {
+        nextReadingBook.catalog = data.chapters;
+      }
+      this.$store.commit("setReadingBook", nextReadingBook);
+      if (this._inactive) {
+        this.lastReadingBook = null;
+        return;
+      }
+      this.lastReadingBook = this.$store.getters.readingBook;
+      this.popCataVisible = false;
+      this.tryRefresh = false;
+      if (this.isScrollRead) {
+        this.scrollStartChapterIndex = newIndex;
+        this.showPrevChapterSize = 0;
+        this.showNextChapterSize = 1;
+      }
+      if (Array.isArray(data.chapters) && data.chapters.length) {
+        this.$emit("loadCatalog");
+        this.getContent(newIndex, true);
+      } else {
+        this.loadCatalog(true, true);
+      }
+    });
+    eventBus.$on("addBookmark", () => {
+      const paragraph = this.getParagraphListInView()[0];
+      if (!paragraph) {
+        this.$message.error("当前页面没有可添加书签的文本");
+        return;
+      }
+      this.showAddBookmark(paragraph.innerText);
     });
   },
   activated() {
@@ -938,9 +1017,23 @@ export default {
           if (res.data.isSuccess) {
             var book = Object.assign({}, this.$store.getters.readingBook);
             book.catalog = res.data.data;
+            if (refresh) {
+              if (this.chapterContentCache) {
+                delete this.chapterContentCache[book.bookUrl];
+              }
+              this.$root.$children[0].loadBookmarks(true);
+            }
+            var index = book.index || 0;
+            if (
+              book.catalog &&
+              book.catalog.length &&
+              index >= book.catalog.length
+            ) {
+              index = book.catalog.length - 1;
+              book.index = index;
+            }
             this.$store.commit("setReadingBook", book);
             this.$emit("loadCatalog");
-            var index = book.index || 0;
             this.getContent(index);
           } else {
             if (init) {
@@ -2016,7 +2109,7 @@ export default {
         }
       }
       // console.log(paragraphList, bookText);
-      bookText = bookText.replace(/\\n*$/, "");
+      bookText = bookText.replace(/\n+$/, "");
 
       const bookmark = Object.assign({}, defaultBookmark, {
         bookName: this.$store.getters.readingBook.name,
@@ -2947,62 +3040,165 @@ export default {
       book = Object.assign(book, shelfBook || {});
       eventBus.$emit("showBookmarkDialog", book);
     },
+    normalizeMatchText(str) {
+      if (!str) return "";
+      return str
+        .replace(symboRegex, "")
+        .replace(/\s+/g, "")
+        .toLowerCase();
+    },
+    paragraphSimilarity(a, b) {
+      if (!a || !b) return 0;
+      if (a === b) return 1.0;
+      const minLen = Math.min(a.length, b.length);
+      const maxLen = Math.max(a.length, b.length);
+      if (minLen >= 6 && (a.indexOf(b) >= 0 || b.indexOf(a) >= 0)) {
+        return 0.85 + 0.15 * (minLen / maxLen);
+      }
+      if (maxLen <= 120) {
+        return editDistance(a, b);
+      }
+      const mapA = {};
+      for (let i = 0; i < a.length - 1; i++) {
+        const bg = a.slice(i, i + 2);
+        mapA[bg] = (mapA[bg] || 0) + 1;
+      }
+      const mapB = {};
+      for (let i = 0; i < b.length - 1; i++) {
+        const bg = b.slice(i, i + 2);
+        mapB[bg] = (mapB[bg] || 0) + 1;
+      }
+      let overlap = 0;
+      Object.keys(mapA).forEach(bg => {
+        if (mapB[bg]) {
+          overlap += Math.min(mapA[bg], mapB[bg]);
+        }
+      });
+      return (2 * overlap) / (a.length - 1 + (b.length - 1));
+    },
     getContentMatchParagraph(text, distance, minDistance) {
       distance = distance || 0.7;
-      // 正则过滤标点符号后，近似匹配每一段内容
-      let paragraphList = text
+      minDistance = typeof minDistance === "number" ? minDistance : 0.6;
+      // 正则过滤标点符号和空白后，近似匹配每一段内容
+      let paragraphList = (text || "")
         .replace(/\\n+/g, "\n")
-        .split(/\n+/)
-        .map(v => v.replace(symboRegex, ""))
+        .split(/[\r\n]+/)
+        .map(v => this.normalizeMatchText(v))
         .filter(v => v);
+      if (!paragraphList.length) {
+        return null;
+      }
       try {
         const list = this.$refs.bookContentRef.$el.querySelectorAll(
-          ".reading-chapter h3,p"
+          ".reading-chapter h3, .reading-chapter p"
         );
-        let paragraph = null;
+        if (!list || !list.length) {
+          return null;
+        }
+        const normList = [];
         for (let i = 0; i < list.length; i++) {
-          let isMatch = true;
-          let pos = 0;
-          let startPos = i;
-          for (let j = 0; j < paragraphList.length; j++) {
-            // 过滤所有字符
-            let content = null;
-            while (i + pos < list.length) {
-              content = list[i + pos].innerText.replace(symboRegex, "");
-              if (!content.length) {
-                pos++;
-                startPos++;
-              } else {
+          normList.push(this.normalizeMatchText(list[i].innerText));
+        }
+
+        // Pass 1: Consecutive multi-paragraph matching (high precision)
+        for (
+          let threshold = distance;
+          threshold >= minDistance - 1e-6;
+          threshold -= 0.1
+        ) {
+          for (let i = 0; i < list.length; i++) {
+            let isMatch = true;
+            let pos = 0;
+            let startPos = i;
+            for (let j = 0; j < paragraphList.length; j++) {
+              let content = "";
+              while (i + pos < list.length) {
+                content = normList[i + pos];
+                if (!content.length) {
+                  pos++;
+                  if (j === 0) {
+                    startPos++;
+                  }
+                } else {
+                  break;
+                }
+              }
+              if (!content) {
+                isMatch = false;
                 break;
               }
+              const sim = this.paragraphSimilarity(content, paragraphList[j]);
+              if (sim < threshold) {
+                isMatch = false;
+                break;
+              } else {
+                pos++;
+              }
             }
-            if (!content) {
-              // 说明没找到有内容的段落，终止匹配
-              isMatch = false;
-              break;
-            }
-            const paragraphDistance = editDistance(content, paragraphList[j]);
-            if (paragraphDistance < distance) {
-              isMatch = false;
-              break;
-            } else {
-              pos++;
+            if (isMatch) {
+              return list[startPos];
             }
           }
-          if (isMatch) {
-            paragraph = list[startPos];
-            break;
+        }
+
+        // Pass 2: Flexible matching tolerating insertions/deletions before or after the bookmarked paragraph
+        let bestIdx = -1;
+        let bestScore = 0;
+        const p0 = paragraphList[0];
+        for (let i = 0; i < list.length; i++) {
+          if (!normList[i]) continue;
+          const s0 = this.paragraphSimilarity(normList[i], p0);
+          if (s0 < 0.45) continue;
+
+          let combined = s0;
+          if (paragraphList.length > 1) {
+            let restSum = 0;
+            const restCount = paragraphList.length - 1;
+            const searchEnd = Math.min(list.length - 1, i + restCount + 6);
+            for (let j = 1; j < paragraphList.length; j++) {
+              let bestRest = 0;
+              for (let k = i + 1; k <= searchEnd; k++) {
+                if (!normList[k]) continue;
+                const rawSim = this.paragraphSimilarity(
+                  normList[k],
+                  paragraphList[j]
+                );
+                const distPenalty = Math.abs(k - (i + j)) * 0.03;
+                const sim = Math.max(0, rawSim - distPenalty);
+                if (sim > bestRest) {
+                  bestRest = sim;
+                }
+              }
+              restSum += bestRest;
+            }
+            const restAvg = restSum / restCount;
+            combined = 0.75 * s0 + 0.25 * restAvg;
+          }
+          if (combined > bestScore) {
+            bestScore = combined;
+            bestIdx = i;
           }
         }
-        if (paragraph) {
-          return paragraph;
+        if (bestIdx >= 0 && bestScore >= 0.52) {
+          return list[bestIdx];
         }
-        if (distance - 0.1 >= minDistance) {
-          return this.getContentMatchParagraph(
-            text,
-            distance - 0.1,
-            minDistance
-          );
+
+        // Pass 3: If the first paragraph itself was deleted or was an old renumbered heading,
+        // locate the first surviving subsequent paragraph in bookText
+        for (let j = 1; j < Math.min(paragraphList.length, 4); j++) {
+          let subBestIdx = -1;
+          let subBestScore = 0;
+          for (let i = 0; i < list.length; i++) {
+            if (!normList[i]) continue;
+            const sim = this.paragraphSimilarity(normList[i], paragraphList[j]);
+            if (sim > subBestScore) {
+              subBestScore = sim;
+              subBestIdx = i;
+            }
+          }
+          if (subBestIdx >= 0 && subBestScore >= 0.65) {
+            return list[subBestIdx];
+          }
         }
       } catch (error) {
         // eslint-disable-next-line no-console

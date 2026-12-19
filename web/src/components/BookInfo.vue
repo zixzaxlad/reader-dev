@@ -39,10 +39,26 @@
           <el-button
             type="text"
             class="book-prop-btn"
-            v-if="showBookInfo.origin === 'loc_book'"
+            v-if="showBookInfo.origin === 'loc_book' && isInShelf"
+            :disabled="updatingSource"
             @click="refreshLocalBook(showBookInfo)"
-            >更新</el-button
+            >{{ refreshingLocal ? "刷新中..." : "刷新" }}</el-button
           >
+          <el-button
+            type="text"
+            class="book-prop-btn book-prop-btn-gap"
+            v-if="showBookInfo.origin === 'loc_book' && isInShelf"
+            :disabled="updatingSource"
+            @click="triggerUpdateLocalBookFile"
+            >{{ updatingSource ? "更新中..." : "更新源文件" }}</el-button
+          >
+          <input
+            ref="updateBookFileRef"
+            type="file"
+            accept=".txt,.epub,.umd,.cbz"
+            @change="onUpdateBookFileChange"
+            style="display:none"
+          />
         </div>
         <div class="book-prop book-latest">
           <span class="latest-title"
@@ -98,7 +114,10 @@ export default {
   },
   name: "BookInfo",
   data() {
-    return {};
+    return {
+      updatingSource: false,
+      refreshingLocal: false
+    };
   },
   props: ["show"],
   computed: {
@@ -216,19 +235,59 @@ export default {
         }
       );
     },
-    refreshLocalBook(book) {
-      Axios.post(this.api + "/refreshLocalBook", {
-        bookUrl: book.bookUrl
+    triggerUpdateLocalBookFile() {
+      if (this.updatingSource) {
+        return;
+      }
+      this.$refs.updateBookFileRef.dispatchEvent(new MouseEvent("click"));
+    },
+    onUpdateBookFileChange(event) {
+      if (!event.target || !event.target.files || !event.target.files.length) {
+        return;
+      }
+      const rawFile = event.target.files[0];
+      event.target.value = null;
+      if (!rawFile || !this.showBookInfo || !this.showBookInfo.bookUrl) {
+        return;
+      }
+      const param = new FormData();
+      param.append("file", rawFile);
+      param.append("bookUrl", this.showBookInfo.bookUrl);
+      this.updatingSource = true;
+      Axios.post(this.api + "/updateLocalBook", param, {
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 120000
       }).then(
         res => {
+          this.updatingSource = false;
           if (res.data.isSuccess) {
-            this.$message.success("更新成功");
-            this.showBookInfo = res.data.data;
-            this.$store.commit("updateShelfBook", res.data.data);
+            this.$root.$children[0].handleBookSourceUpdated(res.data.data);
           }
         },
         error => {
-          this.$message.error("更新失败" + (error && error.toString()));
+          this.updatingSource = false;
+          this.$message.error("更新源文件失败 " + (error && error.toString()));
+        }
+      );
+    },
+    refreshLocalBook(book) {
+      if (this.refreshingLocal || this.updatingSource) {
+        return;
+      }
+      this.refreshingLocal = true;
+      Axios.post(this.api + "/refreshLocalBook", {
+        bookUrl: book.bookUrl,
+        detail: 1
+      }).then(
+        res => {
+          this.refreshingLocal = false;
+          if (res.data.isSuccess) {
+            this.$root.$children[0].handleBookSourceUpdated(res.data.data);
+          }
+        },
+        error => {
+          this.refreshingLocal = false;
+          this.$message.error("更新失败 " + (error && error.toString()));
         }
       );
     },
@@ -330,6 +389,10 @@ export default {
         height: 19px;
         padding: 0;
         cursor: pointer;
+
+        &.book-prop-btn-gap {
+          margin-right: 12px;
+        }
       }
 
       &.book-operate-zone {

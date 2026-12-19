@@ -16,6 +16,21 @@
         <span
           class="span-btn"
           v-if="book.origin === 'loc_book'"
+          @click="triggerUpdateLocalBook"
+        >
+          <i class="el-icon-loading" v-if="updatingSource"></i>
+          {{ updatingSource ? "更新中..." : "更新文件" }}
+        </span>
+        <input
+          ref="updateBookFileRef"
+          type="file"
+          accept=".txt,.epub,.umd,.cbz"
+          @change="onUpdateBookFileChange"
+          style="display:none"
+        />
+        <span
+          class="span-btn"
+          v-if="book.origin === 'loc_book'"
           @click="changeRule"
         >
           修改规则
@@ -67,6 +82,7 @@ export default {
   data() {
     return {
       refreshLoading: false,
+      updatingSource: false,
       asc: true,
       cachedCataMap: {},
       tocUrl: ""
@@ -160,6 +176,41 @@ export default {
     refreshChapter() {
       this.refreshLoading = true;
       this.$emit("refresh");
+    },
+    triggerUpdateLocalBook() {
+      if (this.updatingSource) {
+        return;
+      }
+      this.$refs.updateBookFileRef.dispatchEvent(new MouseEvent("click"));
+    },
+    onUpdateBookFileChange(event) {
+      if (!event.target || !event.target.files || !event.target.files.length) {
+        return;
+      }
+      const rawFile = event.target.files[0];
+      event.target.value = null;
+      if (!rawFile || !this.book || !this.book.bookUrl) {
+        return;
+      }
+      const param = new FormData();
+      param.append("file", rawFile);
+      param.append("bookUrl", this.book.bookUrl);
+      this.updatingSource = true;
+      Axios.post(this.api + "/updateLocalBook", param, {
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 120000
+      }).then(
+        res => {
+          this.updatingSource = false;
+          if (res.data.isSuccess) {
+            this.$root.$children[0].handleBookSourceUpdated(res.data.data);
+          }
+        },
+        error => {
+          this.updatingSource = false;
+          this.$message.error("更新源文件失败 " + (error && error.toString()));
+        }
+      );
     },
     async changeRule() {
       const res = await this.$msgbox({

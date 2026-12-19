@@ -403,29 +403,6 @@
         </div>
         <div class="setting-wrapper">
           <div class="setting-title">
-            其它
-          </div>
-          <div class="setting-item">
-            <el-tag
-              type="info"
-              :effect="isNight ? 'dark' : 'light'"
-              class="setting-btn"
-              @click="showMPCode"
-            >
-              关注公众号【假装大佬】
-            </el-tag>
-            <el-tag
-              type="info"
-              :effect="isNight ? 'dark' : 'light'"
-              class="setting-btn"
-              @click="joinTGChannel"
-            >
-              加入TG频道【假装大佬】
-            </el-tag>
-          </div>
-        </div>
-        <div class="setting-wrapper">
-          <div class="setting-title">
             本地缓存
             <span class="right-text">{{ localCacheStats.total }}</span>
           </div>
@@ -1529,6 +1506,10 @@ export default {
                 : "加入书架成功"
             );
             if (!isEdit) {
+              if (isImport && res.data.data) {
+                this.$root.$children[0].clearBookLocalCache(res.data.data);
+                this.$root.$children[0].loadBookmarks(true);
+              }
               this.loadBookshelf();
             } else {
               this.$store.commit("updateShelfBook", res.data.data);
@@ -2757,12 +2738,6 @@ export default {
     },
     showUserManageDialog() {
       eventBus.$emit("showUserManageDialog");
-    },
-    showMPCode() {
-      eventBus.$emit("showMPCodeDialog");
-    },
-    joinTGChannel() {
-      window.open("https://t.me/facker_channel", "_target");
     },
     ensureLoadBookCover() {
       // 手动触发滚动事件，显示书籍封面图片

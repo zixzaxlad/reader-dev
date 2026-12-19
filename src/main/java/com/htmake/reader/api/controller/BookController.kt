@@ -6,6 +6,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.data.entities.BookSource
+import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.RssSource
 import io.legado.app.data.entities.RssArticle
 import io.legado.app.data.entities.SearchResult
@@ -39,6 +40,7 @@ import com.htmake.reader.utils.unzip
 import com.htmake.reader.utils.zip
 import com.htmake.reader.utils.jsonEncode
 import com.htmake.reader.utils.getRelativePath
+import com.htmake.reader.utils.BookmarkRelocator
 import com.htmake.reader.verticle.RestVerticle
 import com.htmake.reader.SpringEvent
 import org.springframework.stereotype.Component
@@ -293,18 +295,421 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
         return returnData.setData(mapOf("book" to book, "chapters" to chapters))
     }
 
+    private fun loadCachedChapterList(book: Book, userNameSpace: String): List<BookChapter> {
+        val md5Encode = MD5Utils.md5Encode(book.bookUrl).toString()
+        val chapterList: JsonArray? = asJsonArray(getUserStorage(userNameSpace, book.name + "_" + book.author, md5Encode))
+        val localChapterList = arrayListOf<BookChapter>()
+        if (chapterList != null) {
+            for (i in 0 until chapterList.size()) {
+                localChapterList.add(chapterList.getJsonObject(i).mapTo(BookChapter::class.java))
+            }
+        }
+        return localChapterList
+    }
+
+    private fun captureBookReadingAnchor(book: Book, oldChapters: List<BookChapter>): String? {
+        if (oldChapters.isEmpty() || book.durChapterIndex !in oldChapters.indices) {
+            return null
+        }
+        return try {
+            book.setRootDir(getWorkDir())
+            val textProvider = BookmarkRelocator.createTextProvider(book, getWorkDir())
+            val oldChapter = oldChapters[book.durChapterIndex]
+            val raw = textProvider(oldChapter) ?: return null
+            val body = if (oldChapter.title.isNotBlank() && raw.startsWith(oldChapter.title)) {
+                raw.substring(oldChapter.title.length)
+            } else {
+                raw.substringAfter(oldChapter.title, raw)
+            }
+            val lines = body.split(Regex("[\r\n]+"))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val sb = StringBuilder()
+            var count = 0
+            for (line in lines) {
+                if (count >= 4 || sb.length >= 260) break
+                if (sb.isNotEmpty()) sb.append("\n")
+                sb.append(line)
+                count++
+            }
+            sb.toString().ifBlank { null }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun relocateBookBookmarksAndProgress(
+        book: Book,
+        newChapters: List<BookChapter>,
+        userNameSpace: String,
+        oldDurIndex: Int,
+        oldDurTitle: String?,
+        oldDurAnchor: String?
+    ): Map<String, Any> {
+        book.setRootDir(getWorkDir())
+        book.setUserNameSpace(userNameSpace)
+
+        val bookmarkList: JsonArray = asJsonArray(getUserStorage(userNameSpace, "bookmark")) ?: JsonArray()
+        val matchedBookmarkIndices = arrayListOf<Int>()
+        val bookBookmarks = arrayListOf<Bookmark>()
+        for (i in 0 until bookmarkList.size()) {
+            val bm = bookmarkList.getJsonObject(i).mapTo(Bookmark::class.java)
+            if (bm.bookName == book.name && bm.bookAuthor == book.author) {
+                matchedBookmarkIndices.add(i)
+                bookBookmarks.add(bm)
+            }
+        }
+
+        val needProgressRelocate = newChapters.isNotEmpty() && (
+            oldDurIndex !in newChapters.indices ||
+                (!oldDurTitle.isNullOrBlank() && newChapters[oldDurIndex].title != oldDurTitle) ||
+                !oldDurAnchor.isNullOrBlank()
+            )
+
+        if (bookBookmarks.isEmpty() && !needProgressRelocate) {
+            return mapOf(
+                "totalBookmarks" to 0,
+                "remappedBookmarks" to 0,
+                "unmatchedBookmarks" to 0,
+                "bookmarks" to emptyList<Bookmark>(),
+                "progressRemapped" to false,
+                "oldDurChapterIndex" to oldDurIndex,
+                "newDurChapterIndex" to book.durChapterIndex
+            )
+        }
+
+        val textProvider = BookmarkRelocator.createTextProvider(book, getWorkDir())
+
+        // 1. Relocate reading progress
+        var progressRemapped = false
+        if (newChapters.isNotEmpty()) {
+            val posResult = BookmarkRelocator.relocatePosition(
+                oldIndex = oldDurIndex,
+                oldTitle = oldDurTitle,
+                anchorText = oldDurAnchor,
+                newChapters = newChapters,
+                textProvider = textProvider
+            )
+            book.durChapterIndex = posResult.chapterIndex
+            book.durChapterTitle = posResult.chapterName
+            progressRemapped = posResult.matched && posResult.chapterIndex != oldDurIndex
+        }
+
+        // 2. Relocate all bookmarks of this book
+        var totalBookmarks = 0
+        var remappedBookmarks = 0
+        var unmatchedBookmarks = 0
+        var updatedBookmarks: List<Bookmark> = emptyList()
+
+        if (bookBookmarks.isNotEmpty() && newChapters.isNotEmpty()) {
+            val summary = BookmarkRelocator.relocateBookmarks(bookBookmarks, newChapters, textProvider)
+            totalBookmarks = summary.totalBookmarks
+            remappedBookmarks = summary.remappedCount
+            unmatchedBookmarks = summary.unmatchedCount
+            updatedBookmarks = summary.updatedBookmarks
+
+            val mutableList = bookmarkList.getList()
+            for (k in matchedBookmarkIndices.indices) {
+                mutableList[matchedBookmarkIndices[k]] = JsonObject.mapFrom(summary.updatedBookmarks[k])
+            }
+            saveUserStorage(userNameSpace, "bookmark", JsonArray(mutableList))
+        }
+
+        return mapOf(
+            "totalBookmarks" to totalBookmarks,
+            "remappedBookmarks" to remappedBookmarks,
+            "unmatchedBookmarks" to unmatchedBookmarks,
+            "bookmarks" to updatedBookmarks,
+            "progressRemapped" to progressRemapped,
+            "oldDurChapterIndex" to oldDurIndex,
+            "newDurChapterIndex" to book.durChapterIndex
+        )
+    }
+
+    private fun updateBookSourceEntry(book: Book, oldBookUrl: String, userNameSpace: String) {
+        if (book.name.isEmpty()) return
+        val existingList = asJsonArray(getUserStorage(userNameSpace, book.name + "_" + book.author, "bookSource"))
+        if (existingList != null && oldBookUrl != book.bookUrl) {
+            val filtered = JsonArray()
+            for (i in 0 until existingList.size()) {
+                val sb = existingList.getJsonObject(i).mapTo(SearchBook::class.java)
+                if (sb.bookUrl != oldBookUrl && sb.bookUrl != book.bookUrl) {
+                    filtered.add(existingList.getJsonObject(i))
+                }
+            }
+            filtered.add(JsonObject.mapFrom(book.toSearchBook()))
+            saveUserStorage(userNameSpace, getRelativePath(book.name + "_" + book.author, "bookSource"), filtered)
+        } else {
+            saveBookSources(book, listOf(book.toSearchBook()), userNameSpace)
+        }
+    }
+
+    suspend fun updateLocalBook(context: RoutingContext): ReturnData {
+        val returnData = ReturnData()
+        if (!checkAuth(context)) {
+            return returnData.setData("NEED_LOGIN").setErrorMsg("请登录后使用")
+        }
+        val uploads = context.fileUploads()
+        if (uploads == null || uploads.isEmpty()) {
+            return returnData.setErrorMsg("请上传更新的书籍文件")
+        }
+        val upload = uploads.first()
+        val uploadedFile = File(upload.uploadedFileName())
+        fun cleanupUpload() {
+            uploads.forEach {
+                try {
+                    File(it.uploadedFileName()).deleteRecursively()
+                } catch (e: Exception) {
+                    // ignore
+                }
+            }
+        }
+
+        val bookUrl = context.request().getParam("bookUrl")
+            ?: context.request().getFormAttribute("bookUrl")
+            ?: ""
+        if (bookUrl.isEmpty()) {
+            cleanupUpload()
+            return returnData.setErrorMsg("请指定需要更新的书籍")
+        }
+
+        val userNameSpace = getUserNameSpace(context)
+        val existBook = getShelfBookByURL(bookUrl, userNameSpace)
+        if (existBook == null) {
+            cleanupUpload()
+            return returnData.setErrorMsg("书架中未找到该书籍")
+        }
+        if (!existBook.isLocalBook()) {
+            cleanupUpload()
+            return returnData.setErrorMsg("仅支持更新本地书籍源文件")
+        }
+        if (!uploadedFile.exists()) {
+            cleanupUpload()
+            return returnData.setErrorMsg("上传的文件不存在")
+        }
+
+        val origUploadName = upload.fileName()
+        val ext = getFileExt(origUploadName).lowercase()
+        if (ext != "txt" && ext != "epub" && ext != "umd" && ext != "cbz") {
+            cleanupUpload()
+            return returnData.setErrorMsg("不支持" + ext + "格式的书籍文件")
+        }
+
+        existBook.setRootDir(getWorkDir())
+        existBook.setUserNameSpace(userNameSpace)
+
+        // Capture old state BEFORE replacing the source file
+        val oldBookUrl = existBook.bookUrl
+        val oldOriginName = existBook.originName
+        val oldTocUrl = existBook.tocUrl
+        val oldCharset = existBook.charset
+        val oldTotalChapterNum = existBook.totalChapterNum
+        val oldDurIndex = existBook.durChapterIndex
+        val oldDurTitle = existBook.durChapterTitle
+        val oldMd5 = MD5Utils.md5Encode(oldBookUrl).toString()
+
+        var oldChapters = loadCachedChapterList(existBook, userNameSpace)
+        if (oldChapters.isEmpty() && existBook.getLocalFile().exists()) {
+            oldChapters = try {
+                LocalBook.getChapterList(existBook)
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+        val oldDurAnchor = captureBookReadingAnchor(existBook, oldChapters)
+
+        // Clear any open ZipFile / cached parsers before modifying files
+        LocalBook.clearCache(existBook)
+
+        val oldExt = getFileExt(oldOriginName).lowercase()
+        val isManagedUpload = oldOriginName.indexOf("localStore") < 0 && oldOriginName.indexOf("webdav") < 0
+        val inPlaceSameFormat = isManagedUpload && oldExt == ext
+
+        var backupFile: File? = null
+        var newTargetFile: File? = null
+        var newRelativePath = oldBookUrl
+
+        try {
+            if (inPlaceSameFormat) {
+                val targetFile = existBook.getLocalFile()
+                newTargetFile = targetFile
+                if (!targetFile.parentFile.exists()) {
+                    targetFile.parentFile.mkdirs()
+                }
+                if (targetFile.exists()) {
+                    backupFile = File(targetFile.parentFile, targetFile.name + ".update.bak")
+                    backupFile.delete()
+                    targetFile.copyTo(backupFile, overwrite = true)
+                    targetFile.delete()
+                }
+                if (!uploadedFile.copyRecursively(targetFile, overwrite = true)) {
+                    throw Exception("写入更新文件失败")
+                }
+            } else {
+                var cleanName = FileUtils.getNameExcludeExtension(origUploadName)
+                cleanName = cleanName.replace(AppPattern.fileNameRegex, "")
+                if (cleanName.isBlank()) {
+                    cleanName = existBook.name.replace(AppPattern.fileNameRegex, "").ifBlank { "book" }
+                }
+                cleanName = cleanName.substring(0, Math.min(50, cleanName.length)) + "." + ext
+                newRelativePath = Paths.get("storage", "data", userNameSpace, existBook.name + "_" + existBook.author, cleanName).toString()
+
+                val targetFile = when (ext) {
+                    "epub" -> File(getWorkDir(newRelativePath), "index.epub")
+                    "cbz" -> File(getWorkDir(newRelativePath), "index.cbz")
+                    else -> File(getWorkDir(newRelativePath))
+                }
+                newTargetFile = targetFile
+                if (!targetFile.parentFile.exists()) {
+                    targetFile.parentFile.mkdirs()
+                }
+                if (targetFile.exists()) {
+                    backupFile = File(targetFile.parentFile, targetFile.name + ".update.bak")
+                    backupFile.delete()
+                    targetFile.copyTo(backupFile, overwrite = true)
+                    targetFile.delete()
+                }
+                if (!uploadedFile.copyRecursively(targetFile, overwrite = true)) {
+                    throw Exception("写入更新文件失败")
+                }
+                existBook.bookUrl = newRelativePath
+                existBook.originName = newRelativePath
+                if (oldExt != ext) {
+                    existBook.tocUrl = ""
+                }
+            }
+
+            if (existBook.isLocalTxt()) {
+                existBook.charset = null
+            }
+
+            LocalBook.clearCache(existBook)
+            if (existBook.isEpub() && !extractEpub(existBook, true)) {
+                throw Exception("Epub书籍解压失败")
+            } else if (existBook.isCbz() && !extractCbz(existBook, true)) {
+                throw Exception("CBZ书籍解压失败")
+            }
+
+            val newChapters = LocalBook.getChapterList(existBook)
+            existBook.updateFromLocal(true)
+
+            // Clean up backup & obsolete files/caches
+            backupFile?.delete()
+            if (oldBookUrl != existBook.bookUrl) {
+                // Remove old chapter list json & cache dir
+                File(getWorkDir("storage", "data", userNameSpace, existBook.name + "_" + existBook.author, oldMd5 + ".json")).delete()
+                File(getWorkDir("storage", "data", userNameSpace, existBook.name + "_" + existBook.author, oldMd5)).deleteRecursively()
+                if (isManagedUpload) {
+                    val oldPathFile = File(getWorkDir(oldOriginName))
+                    if (oldPathFile.exists() && oldPathFile.canonicalPath != File(getWorkDir(existBook.originName)).canonicalPath) {
+                        oldPathFile.deleteRecursively()
+                    }
+                }
+            }
+
+            // Save new chapter list cache
+            val newMd5 = MD5Utils.md5Encode(existBook.bookUrl).toString()
+            saveUserStorage(userNameSpace, getRelativePath(existBook.name + "_" + existBook.author, newMd5), newChapters)
+
+            // Update book chapter metadata
+            existBook.totalChapterNum = newChapters.size
+            existBook.latestChapterTitle = newChapters.lastOrNull()?.title
+            existBook.lastCheckTime = System.currentTimeMillis()
+            existBook.lastCheckCount = Math.max(0, newChapters.size - oldTotalChapterNum)
+
+            // Relocate bookmarks and reading progress
+            val relocation = relocateBookBookmarksAndProgress(
+                book = existBook,
+                newChapters = newChapters,
+                userNameSpace = userNameSpace,
+                oldDurIndex = oldDurIndex,
+                oldDurTitle = oldDurTitle,
+                oldDurAnchor = oldDurAnchor
+            )
+
+            // Persist updated book in bookshelf (match by oldBookUrl first)
+            val lookupBook = existBook.copy(bookUrl = oldBookUrl)
+            editShelfBook(lookupBook, userNameSpace) { shelfBook ->
+                shelfBook.bookUrl = existBook.bookUrl
+                shelfBook.originName = existBook.originName
+                shelfBook.tocUrl = existBook.tocUrl
+                shelfBook.charset = existBook.charset
+                if (!existBook.coverUrl.isNullOrEmpty()) {
+                    shelfBook.coverUrl = existBook.coverUrl
+                }
+                shelfBook.totalChapterNum = existBook.totalChapterNum
+                shelfBook.latestChapterTitle = existBook.latestChapterTitle
+                shelfBook.lastCheckTime = existBook.lastCheckTime
+                shelfBook.lastCheckCount = existBook.lastCheckCount
+                shelfBook.durChapterIndex = existBook.durChapterIndex
+                shelfBook.durChapterTitle = existBook.durChapterTitle
+                logger.info("updateLocalBook saved: {}", shelfBook)
+                shelfBook
+            }
+
+            updateBookSourceEntry(existBook, oldBookUrl, userNameSpace)
+
+            return returnData.setData(
+                mapOf(
+                    "book" to existBook,
+                    "oldBookUrl" to oldBookUrl,
+                    "oldChapterCount" to oldTotalChapterNum,
+                    "newChapterCount" to newChapters.size,
+                    "chapters" to newChapters,
+                    "totalBookmarks" to (relocation["totalBookmarks"] ?: 0),
+                    "remappedBookmarks" to (relocation["remappedBookmarks"] ?: 0),
+                    "unmatchedBookmarks" to (relocation["unmatchedBookmarks"] ?: 0),
+                    "bookmarks" to (relocation["bookmarks"] ?: emptyList<Bookmark>()),
+                    "progressRemapped" to (relocation["progressRemapped"] ?: false),
+                    "oldDurChapterIndex" to (relocation["oldDurChapterIndex"] ?: oldDurIndex),
+                    "newDurChapterIndex" to (relocation["newDurChapterIndex"] ?: existBook.durChapterIndex)
+                )
+            )
+        } catch (e: Exception) {
+            logger.error("updateLocalBook failed", e)
+            // Restore original file on failure so we never corrupt the existing book
+            try {
+                LocalBook.clearCache(existBook)
+                if (backupFile != null && backupFile.exists() && newTargetFile != null) {
+                    newTargetFile.delete()
+                    backupFile.copyTo(newTargetFile, overwrite = true)
+                    backupFile.delete()
+                } else if (!inPlaceSameFormat && newTargetFile != null) {
+                    newTargetFile.delete()
+                }
+                existBook.bookUrl = oldBookUrl
+                existBook.originName = oldOriginName
+                existBook.tocUrl = oldTocUrl
+                existBook.charset = oldCharset
+                if (existBook.isEpub()) {
+                    extractEpub(existBook, true)
+                } else if (existBook.isCbz()) {
+                    extractCbz(existBook, true)
+                }
+            } catch (restoreErr: Exception) {
+                logger.error("restore backup failed", restoreErr)
+            }
+            return returnData.setErrorMsg("更新书籍失败：" + (e.message ?: e.toString()))
+        } finally {
+            cleanupUpload()
+        }
+    }
+
     suspend fun refreshLocalBook(context: RoutingContext): ReturnData {
         val returnData = ReturnData()
         if (!checkAuth(context)) {
             return returnData.setData("NEED_LOGIN").setErrorMsg("请登录后使用")
         }
         var bookUrl: String
+        var detail: Int = 0
         if (context.request().method() == HttpMethod.POST) {
             // post 请求
-            bookUrl = context.bodyAsJson.getString("bookUrl")
+            bookUrl = context.bodyAsJson.getString("bookUrl") ?: ""
+            detail = context.bodyAsJson.getInteger("detail", 0)
         } else {
             // get 请求
             bookUrl = context.queryParam("bookUrl").firstOrNull() ?: ""
+            detail = context.queryParam("detail").firstOrNull()?.toIntOrNull() ?: 0
         }
         if (bookUrl.isNullOrEmpty()) {
             return returnData.setErrorMsg("请输入书籍链接")
@@ -315,14 +720,82 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
         if (bookInfo == null) {
             return returnData.setErrorMsg("书籍信息错误")
         }
+        if (!bookInfo.isLocalBook()) {
+            return returnData.setErrorMsg("非本地书籍")
+        }
+        bookInfo.setRootDir(getWorkDir())
+        bookInfo.setUserNameSpace(userNameSpace)
+        if (!bookInfo.getLocalFile().exists()) {
+            return returnData.setErrorMsg("本地书籍源文件不存在")
+        }
+
+        val oldTotalChapterNum = bookInfo.totalChapterNum
+        val oldDurIndex = bookInfo.durChapterIndex
+        val oldDurTitle = bookInfo.durChapterTitle
+        val oldChapters = loadCachedChapterList(bookInfo, userNameSpace)
+        val oldDurAnchor = captureBookReadingAnchor(bookInfo, oldChapters)
+
+        LocalBook.clearCache(bookInfo)
+        if (bookInfo.isLocalTxt()) {
+            bookInfo.charset = null
+        }
+        if (bookInfo.isEpub() && !extractEpub(bookInfo, true)) {
+            return returnData.setErrorMsg("Epub书籍解压失败")
+        } else if (bookInfo.isCbz() && !extractCbz(bookInfo, true)) {
+            return returnData.setErrorMsg("CBZ书籍解压失败")
+        }
+
+        val newChapters = LocalBook.getChapterList(bookInfo)
         bookInfo.updateFromLocal(true)
+
+        val md5Encode = MD5Utils.md5Encode(bookInfo.bookUrl).toString()
+        saveUserStorage(userNameSpace, getRelativePath(bookInfo.name + "_" + bookInfo.author, md5Encode), newChapters)
+
+        bookInfo.totalChapterNum = newChapters.size
+        bookInfo.latestChapterTitle = newChapters.lastOrNull()?.title
+        bookInfo.lastCheckTime = System.currentTimeMillis()
+        bookInfo.lastCheckCount = Math.max(0, newChapters.size - oldTotalChapterNum)
+
+        val relocation = relocateBookBookmarksAndProgress(
+            book = bookInfo,
+            newChapters = newChapters,
+            userNameSpace = userNameSpace,
+            oldDurIndex = oldDurIndex,
+            oldDurTitle = oldDurTitle,
+            oldDurAnchor = oldDurAnchor
+        )
 
         editShelfBook(bookInfo, userNameSpace) { existBook ->
             existBook.coverUrl = bookInfo.coverUrl
+            existBook.charset = bookInfo.charset
+            existBook.totalChapterNum = bookInfo.totalChapterNum
+            existBook.latestChapterTitle = bookInfo.latestChapterTitle
+            existBook.lastCheckTime = bookInfo.lastCheckTime
+            existBook.lastCheckCount = bookInfo.lastCheckCount
+            existBook.durChapterIndex = bookInfo.durChapterIndex
+            existBook.durChapterTitle = bookInfo.durChapterTitle
             logger.info("refreshLocalBook: {}", existBook)
             existBook
         }
 
+        if (detail > 0) {
+            return returnData.setData(
+                mapOf(
+                    "book" to bookInfo,
+                    "oldBookUrl" to bookInfo.bookUrl,
+                    "oldChapterCount" to oldTotalChapterNum,
+                    "newChapterCount" to newChapters.size,
+                    "chapters" to newChapters,
+                    "totalBookmarks" to (relocation["totalBookmarks"] ?: 0),
+                    "remappedBookmarks" to (relocation["remappedBookmarks"] ?: 0),
+                    "unmatchedBookmarks" to (relocation["unmatchedBookmarks"] ?: 0),
+                    "bookmarks" to (relocation["bookmarks"] ?: emptyList<Bookmark>()),
+                    "progressRemapped" to (relocation["progressRemapped"] ?: false),
+                    "oldDurChapterIndex" to (relocation["oldDurChapterIndex"] ?: oldDurIndex),
+                    "newDurChapterIndex" to (relocation["newDurChapterIndex"] ?: bookInfo.durChapterIndex)
+                )
+            )
+        }
         return returnData.setData(bookInfo)
     }
 
@@ -1219,6 +1692,23 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
                 return returnData.setErrorMsg("超过用户书籍数上限")
             }
         }
+        // Capture old state when re-importing/overwriting an existing local book
+        var existBookBeforeImport: Book? = null
+        var oldDurAnchorBeforeImport: String? = null
+        val isLocalReimport = existIndex >= 0 && book.isLocalBook() && (
+            book.bookUrl.startsWith("/assets/") ||
+                book.bookUrl.indexOf("storage/localStore") >= 0 ||
+                book.bookUrl.indexOf("webdav/") >= 0
+            )
+        if (isLocalReimport) {
+            existBookBeforeImport = bookshelf.getJsonObject(existIndex).mapTo(Book::class.java)
+            existBookBeforeImport.setRootDir(getWorkDir())
+            existBookBeforeImport.setUserNameSpace(userNameSpace)
+            val oldChapters = loadCachedChapterList(existBookBeforeImport, userNameSpace)
+            oldDurAnchorBeforeImport = captureBookReadingAnchor(existBookBeforeImport, oldChapters)
+            LocalBook.clearCache(existBookBeforeImport)
+        }
+
         // 导入本地书籍
         if (book.isLocalBook()) {
             if (book.bookUrl.startsWith("/assets/")) {
@@ -1246,12 +1736,12 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
 
                 if (book.isEpub()) {
                     // 解压文件 index.epub
-                    if (!extractEpub(book)) {
+                    if (!extractEpub(book, true)) {
                         return returnData.setErrorMsg("导入本地Epub书籍失败")
                     }
                 } else if (book.isCbz()) {
                     // 解压文件 index.cbz
-                    if (!extractCbz(book)) {
+                    if (!extractCbz(book, true)) {
                         return returnData.setErrorMsg("导入本地CBZ书籍失败")
                     }
                 }
@@ -1266,12 +1756,12 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
 
                 if (book.isEpub()) {
                     // 解压文件 index.epub
-                    if (!extractEpub(book)) {
+                    if (!extractEpub(book, true)) {
                         return returnData.setErrorMsg("导入本地Epub书籍失败")
                     }
                 } else if (book.isCbz()) {
                     // 解压文件 index.cbz
-                    if (!extractCbz(book)) {
+                    if (!extractCbz(book, true)) {
                         return returnData.setErrorMsg("导入本地CBZ书籍失败")
                     }
                 }
@@ -1286,12 +1776,12 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
 
                 if (book.isEpub()) {
                     // 解压文件 index.epub
-                    if (!extractEpub(book)) {
+                    if (!extractEpub(book, true)) {
                         return returnData.setErrorMsg("导入本地Epub书籍失败")
                     }
                 } else if (book.isCbz()) {
                     // 解压文件 index.cbz
-                    if (!extractCbz(book)) {
+                    if (!extractCbz(book, true)) {
                         return returnData.setErrorMsg("导入本地CBZ书籍失败")
                     }
                 }
@@ -1313,6 +1803,44 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
             book.durChapterIndex = existBook.durChapterIndex
             book.durChapterTitle = existBook.durChapterTitle
             book.durChapterTime = existBook.durChapterTime
+            if (isLocalReimport) {
+                if (book.customCoverUrl.isNullOrEmpty() && !existBook.customCoverUrl.isNullOrEmpty()) {
+                    book.customCoverUrl = existBook.customCoverUrl
+                }
+                if (book.customIntro.isNullOrEmpty() && !existBook.customIntro.isNullOrEmpty()) {
+                    book.customIntro = existBook.customIntro
+                }
+                if (book.customTag.isNullOrEmpty() && !existBook.customTag.isNullOrEmpty()) {
+                    book.customTag = existBook.customTag
+                }
+                if (book.group == 0 && existBook.group != 0) {
+                    book.group = existBook.group
+                }
+                try {
+                    book.setRootDir(getWorkDir())
+                    book.setUserNameSpace(userNameSpace)
+                    LocalBook.clearCache(book)
+                    if (book.isLocalTxt()) {
+                        book.charset = null
+                    }
+                    val newChapters = LocalBook.getChapterList(book)
+                    val newMd5 = MD5Utils.md5Encode(book.bookUrl).toString()
+                    saveUserStorage(userNameSpace, getRelativePath(book.name + "_" + book.author, newMd5), newChapters)
+                    book.totalChapterNum = newChapters.size
+                    book.latestChapterTitle = newChapters.lastOrNull()?.title
+                    book.lastCheckTime = System.currentTimeMillis()
+                    relocateBookBookmarksAndProgress(
+                        book = book,
+                        newChapters = newChapters,
+                        userNameSpace = userNameSpace,
+                        oldDurIndex = existBook.durChapterIndex,
+                        oldDurTitle = existBook.durChapterTitle,
+                        oldDurAnchor = oldDurAnchorBeforeImport
+                    )
+                } catch (e: Exception) {
+                    logger.warn("Re-import chapter parse / bookmark relocation skipped: {}", e.message)
+                }
+            }
 
             bookList.set(existIndex, JsonObject.mapFrom(book))
             bookshelf = JsonArray(bookList)
@@ -1782,10 +2310,26 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
         var chapterList: JsonArray? = asJsonArray(getUserStorage(userNameSpace, book.name + "_" + book.author, md5Encode))
 
         if (chapterList == null || refresh) {
+            var oldChapters = emptyList<BookChapter>()
+            var oldDurAnchor: String? = null
+            if (refresh && chapterList != null) {
+                val parsed = arrayListOf<BookChapter>()
+                for (i in 0 until chapterList.size()) {
+                    parsed.add(chapterList.getJsonObject(i).mapTo(BookChapter::class.java))
+                }
+                oldChapters = parsed
+                oldDurAnchor = captureBookReadingAnchor(book, oldChapters)
+            }
             var newChapterList: List<BookChapter>
             book.setRootDir(getWorkDir())
             book.setUserNameSpace(userNameSpace)
             if (book.isLocalBook()) {
+                if (refresh) {
+                    LocalBook.clearCache(book)
+                    if (book.isLocalTxt()) {
+                        book.charset = null
+                    }
+                }
                 // 重新解压epub文件
                 if (book.isEpub() && !extractEpub(book, refresh)) {
                     throw Exception("Epub书籍解压失败")
@@ -1811,6 +2355,37 @@ class BookController(coroutineContext: CoroutineContext): BaseController(corouti
                 }
             }
             saveUserStorage(userNameSpace, getRelativePath(book.name + "_" + book.author, md5Encode), newChapterList)
+            if (refresh && oldChapters.isNotEmpty() && newChapterList.isNotEmpty()) {
+                val chaptersChanged = oldChapters.size != newChapterList.size ||
+                    oldChapters.indices.any { idx ->
+                        oldChapters[idx].title != newChapterList[idx].title ||
+                            oldChapters[idx].url != newChapterList[idx].url
+                    }
+                if (chaptersChanged) {
+                    val shelfBook = getShelfBookByURL(book.bookUrl, userNameSpace)
+                    if (shelfBook != null) {
+                        val oldDurIdx = shelfBook.durChapterIndex
+                        val oldDurTitle = shelfBook.durChapterTitle
+                        relocateBookBookmarksAndProgress(
+                            book = shelfBook,
+                            newChapters = newChapterList,
+                            userNameSpace = userNameSpace,
+                            oldDurIndex = oldDurIdx,
+                            oldDurTitle = oldDurTitle,
+                            oldDurAnchor = oldDurAnchor
+                        )
+                        if (shelfBook.durChapterIndex != oldDurIdx || shelfBook.durChapterTitle != oldDurTitle) {
+                            book.durChapterIndex = shelfBook.durChapterIndex
+                            book.durChapterTitle = shelfBook.durChapterTitle
+                            editShelfBook(shelfBook, userNameSpace) { exist ->
+                                exist.durChapterIndex = shelfBook.durChapterIndex
+                                exist.durChapterTitle = shelfBook.durChapterTitle
+                                exist
+                            }
+                        }
+                    }
+                }
+            }
             saveShelfBookLatestChapter(book, newChapterList, userNameSpace, mutex)
             return newChapterList
         }

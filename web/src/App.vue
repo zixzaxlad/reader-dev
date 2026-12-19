@@ -72,8 +72,6 @@
 
     <ReplaceRule v-model="showReplaceRuleDialog" />
 
-    <MPCode v-model="showMPCodeDialog" />
-
     <BookManage v-model="showBookManageDialog" />
 
     <BookInfo v-model="showBookInfoDialog" />
@@ -112,7 +110,6 @@ import eventBus from "./plugins/eventBus";
 import ImageViewer from "element-ui/packages/image/src/image-viewer.vue";
 import ReplaceRule from "./components/ReplaceRule.vue";
 import ReplaceRuleForm from "./components/ReplaceRuleForm.vue";
-import MPCode from "./components/MPCode.vue";
 import BookManage from "./components/BookManage.vue";
 import BookInfo from "./components/BookInfo.vue";
 import UserManage from "./components/UserManage.vue";
@@ -191,7 +188,6 @@ export default {
     ImageViewer,
     ReplaceRule,
     ReplaceRuleForm,
-    MPCode,
     BookManage,
     BookInfo,
     UserManage,
@@ -221,8 +217,6 @@ export default {
       showReplaceRuleForm: false,
       replaceRule: {},
       isAddReplaceRule: true,
-
-      showMPCodeDialog: false,
 
       showBookManageDialog: false,
 
@@ -334,9 +328,6 @@ export default {
     eventBus.$on("showReplaceRuleForm", this.showReplaceRuleFormListener);
     eventBus.$on("showReplaceRuleDialog", () => {
       this.showReplaceRuleDialog = true;
-    });
-    eventBus.$on("showMPCodeDialog", () => {
-      this.showMPCodeDialog = true;
     });
     eventBus.$on("showBookManageDialog", () => {
       this.showBookManageDialog = true;
@@ -807,6 +798,89 @@ export default {
           chapterIndex,
         refresh
       );
+    },
+    async clearBookLocalCache(book, oldBookUrl) {
+      if (!book || !window.$cacheStorage) {
+        return;
+      }
+      const urls = [book.bookUrl, oldBookUrl].filter(
+        (v, i, arr) => v && arr.indexOf(v) === i
+      );
+      const prefixes = [];
+      urls.forEach(url => {
+        const base =
+          "localCache@" + book.name + "_" + (book.author || "") + "@" + url;
+        prefixes.push(base + "@chapterList");
+        prefixes.push(base + "@chapterContent-");
+      });
+      const keysToRemove = [];
+      try {
+        await window.$cacheStorage.iterate((value, key) => {
+          if (prefixes.some(prefix => key.startsWith(prefix))) {
+            keysToRemove.push(key);
+          }
+        });
+        await Promise.all(
+          keysToRemove.map(key =>
+            window.$cacheStorage.removeItem(key).catch(() => {})
+          )
+        );
+      } catch (e) {
+        // ignore cache iteration errors
+      }
+    },
+    async handleBookSourceUpdated(data) {
+      if (!data) {
+        return;
+      }
+      const book = data.book || data;
+      const oldBookUrl = data.oldBookUrl || book.bookUrl;
+
+      await this.clearBookLocalCache(book, oldBookUrl);
+
+      this.$store.commit("updateShelfBook", { ...book, oldBookUrl });
+      if (
+        this.showBookInfo &&
+        (this.showBookInfo.bookUrl === oldBookUrl ||
+          this.showBookInfo.bookUrl === book.bookUrl)
+      ) {
+        this.showBookInfo = book;
+      }
+
+      // Reload bookmarks so UI immediately reflects relocated chapter indices/names
+      await this.loadBookmarks(true);
+
+      // Notify Reader view to drop stale in-memory cache and reload active book if needed
+      eventBus.$emit("bookSourceUpdated", {
+        ...data,
+        book,
+        oldBookUrl
+      });
+
+      const oldCount =
+        typeof data.oldChapterCount === "number" ? data.oldChapterCount : null;
+      const newCount =
+        typeof data.newChapterCount === "number"
+          ? data.newChapterCount
+          : book.totalChapterNum;
+      const parts = [];
+      if (oldCount !== null && typeof newCount === "number") {
+        parts.push(`章节 ${oldCount} → ${newCount}`);
+      } else if (typeof newCount === "number") {
+        parts.push(`共 ${newCount} 章`);
+      }
+      if (data.totalBookmarks > 0) {
+        let bmMsg = `已保持 ${data.remappedBookmarks}/${data.totalBookmarks} 个书签位置`;
+        if (data.unmatchedBookmarks > 0) {
+          bmMsg += `（${data.unmatchedBookmarks} 个原文可能已删节）`;
+        }
+        parts.push(bmMsg);
+      }
+      if (data.progressRemapped) {
+        parts.push("阅读进度已同步校正");
+      }
+      const summary = parts.length ? "：" + parts.join("，") : "";
+      this.$message.success("更新成功" + summary);
     },
     initEditor() {
       const editor = this.$refs.editorRef;

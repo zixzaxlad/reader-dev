@@ -13,6 +13,12 @@
     <div class="custom-dialog-title" slot="title">
       <span class="el-dialog__title"
         >{{ this.book ? this.book.name : "" }} 书签管理
+        <span
+          v-if="book && book.name"
+          class="float-right span-btn"
+          @click="addBookmark"
+          >添加</span
+        >
         <span class="float-right span-btn" @click="uploadFile">导入</span>
         <input
           ref="fileRef"
@@ -150,6 +156,10 @@ export default {
     },
     editBookmark(row) {
       eventBus.$emit("showBookmarkForm", { ...row }, false);
+    },
+    addBookmark() {
+      this.cancel();
+      eventBus.$emit("addBookmark");
     },
     uploadFile() {
       this.$refs.fileRef.dispatchEvent(new MouseEvent("click"));

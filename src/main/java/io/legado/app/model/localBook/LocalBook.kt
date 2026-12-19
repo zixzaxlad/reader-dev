@@ -94,6 +94,12 @@ object LocalBook {
         return Pair(name, author)
     }
 
+    fun clearCache(book: Book) {
+        EpubFile.clearCache(book.bookUrl)
+        UmdFile.clearCache(book.bookUrl)
+        CbzFile.clearCache(book.bookUrl)
+    }
+
     fun deleteBook(book: Book) {
         kotlin.runCatching {
             var bookFile = book.getLocalFile();

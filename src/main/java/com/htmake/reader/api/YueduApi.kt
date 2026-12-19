@@ -219,6 +219,7 @@ class YueduApi : RestVerticle() {
         // 导入本地文件
         router.post("/reader3/importBookPreview").coroutineHandler { bookController.importBookPreview(it) }
         router.post("/reader3/refreshLocalBook").coroutineHandler { bookController.refreshLocalBook(it) }
+        router.post("/reader3/updateLocalBook").coroutineHandler { bookController.updateLocalBook(it) }
 
         // 获取txt章节规则
         router.get("/reader3/getTxtTocRules").coroutineHandler { bookController.getTxtTocRules(it) }

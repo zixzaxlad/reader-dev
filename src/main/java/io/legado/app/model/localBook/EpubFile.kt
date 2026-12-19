@@ -90,6 +90,14 @@ class EpubFile(var book: Book) {
         }
 
         @Synchronized
+        fun clearCache(bookUrl: String? = null) {
+            if (bookUrl == null || eFile?.book?.bookUrl == bookUrl) {
+                eFile?.close()
+                eFile = null
+            }
+        }
+
+        @Synchronized
         fun upBookInfo(book: Book, onlyCover: Boolean = false) {
             if (onlyCover) {
                 return getEFile(book).updateCover()
@@ -99,6 +107,7 @@ class EpubFile(var book: Book) {
     }
 
     private var mCharset: Charset = Charset.defaultCharset()
+    private var zipFile: ZipFile? = null
     private var epubBook: EpubBook? = null
         get() {
             if (field != null) {
@@ -107,6 +116,17 @@ class EpubFile(var book: Book) {
             field = readEpub()
             return field
         }
+
+    fun close() {
+        try {
+            zipFile?.close()
+        } catch (e: Exception) {
+            // ignore
+        } finally {
+            zipFile = null
+            epubBook = null
+        }
+    }
 
     init {
         try {
@@ -139,7 +159,9 @@ class EpubFile(var book: Book) {
         try {
             val file = book.getLocalFile()
             //通过懒加载读取epub
-            return EpubReader().readEpubLazy(ZipFile(file), "utf-8")
+            val zf = ZipFile(file)
+            zipFile = zf
+            return EpubReader().readEpubLazy(zf, "utf-8")
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -250,12 +272,13 @@ class EpubFile(var book: Book) {
     }
 
     fun updateCover() {
+        val coverData = epubBook?.coverImage?.data ?: return
         val coverFile = "${MD5Utils.md5Encode16(book.bookUrl)}.jpg"
         val relativeCoverUrl = Paths.get("assets", book.getUserNameSpace(), "covers", coverFile).toString()
         book.coverUrl = "/" + relativeCoverUrl
         val coverUrl = Paths.get(book.workRoot(), "storage", relativeCoverUrl).toString()
         if (!File(coverUrl).exists()) {
-            FileUtils.writeBytes(coverUrl, epubBook!!.coverImage.data)
+            FileUtils.writeBytes(coverUrl, coverData)
         }
         // 保存 cover
         // val cover = epubBook!!.coverImage?.href

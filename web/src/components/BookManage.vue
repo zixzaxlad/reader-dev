@@ -90,6 +90,18 @@
               @click="setBookGroup(scope.row)"
               >分组</el-button
             >
+            <el-button
+              v-if="scope.row.origin === 'loc_book'"
+              class="text-button"
+              size="medium"
+              type="text"
+              style="margin-left: 0"
+              :disabled="updatingBookUrl === scope.row.bookUrl"
+              @click="triggerUpdateLocalBook(scope.row)"
+              >{{
+                updatingBookUrl === scope.row.bookUrl ? "更新中" : "更新"
+              }}</el-button
+            >
             <el-dropdown @command="cacheBook(scope.row, $event)">
               <el-button class="text-button" type="text" size="medium">
                 <span v-if="isCaching(scope.row)">
@@ -167,6 +179,13 @@
       </el-dropdown>
       <span class="check-tip">已选择 {{ manageBookSelection.length }} 个</span>
       <el-button size="medium" @click="cancel">取消</el-button>
+      <input
+        ref="updateBookFileRef"
+        type="file"
+        accept=".txt,.epub,.umd,.cbz"
+        @change="onUpdateBookFileChange"
+        style="display:none"
+      />
     </div>
   </el-dialog>
 </template>
@@ -188,7 +207,9 @@ export default {
     return {
       searchQuery: "",
       bookList: [],
-      manageBookSelection: []
+      manageBookSelection: [],
+      updatingBook: null,
+      updatingBookUrl: ""
     };
   },
   props: ["show"],
@@ -361,6 +382,49 @@ export default {
     setBookGroup(book) {
       this.$store.commit("setShowBookInfo", book);
       eventBus.$emit("showBookGroupDialog", true);
+    },
+    triggerUpdateLocalBook(book) {
+      if (this.updatingBookUrl) {
+        return;
+      }
+      this.updatingBook = book;
+      this.$refs.updateBookFileRef.dispatchEvent(new MouseEvent("click"));
+    },
+    onUpdateBookFileChange(event) {
+      if (!event.target || !event.target.files || !event.target.files.length) {
+        this.updatingBook = null;
+        return;
+      }
+      const rawFile = event.target.files[0];
+      event.target.value = null;
+      const targetBook = this.updatingBook;
+      this.updatingBook = null;
+      if (!rawFile || !targetBook || !targetBook.bookUrl) {
+        return;
+      }
+      const param = new FormData();
+      param.append("file", rawFile);
+      param.append("bookUrl", targetBook.bookUrl);
+      this.updatingBookUrl = targetBook.bookUrl;
+      Axios.post(this.api + "/updateLocalBook", param, {
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 120000
+      }).then(
+        res => {
+          this.updatingBookUrl = "";
+          if (res.data.isSuccess) {
+            this.$root.$children[0]
+              .handleBookSourceUpdated(res.data.data)
+              .then(() => {
+                this.loadBookCacheInfo();
+              });
+          }
+        },
+        error => {
+          this.updatingBookUrl = "";
+          this.$message.error("更新源文件失败 " + (error && error.toString()));
+        }
+      );
     },
     isCaching(book) {
       if (this.cachingBookMap[book.bookUrl]) return true;

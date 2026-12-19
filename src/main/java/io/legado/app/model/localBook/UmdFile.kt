@@ -45,6 +45,13 @@ class UmdFile(var book: Book) {
 
 
         @Synchronized
+        fun clearCache(bookUrl: String? = null) {
+            if (bookUrl == null || uFile?.book?.bookUrl == bookUrl) {
+                uFile = null
+            }
+        }
+
+        @Synchronized
         fun upBookInfo(book: Book, onlyCover: Boolean = false) {
             if (onlyCover) {
                 return getUFile(book).updateCover()
@@ -85,8 +92,9 @@ class UmdFile(var book: Book) {
     }
 
     private fun readUmd(): UmdBook? {
-        val input = File(book.bookUrl).inputStream()
-        return UmdReader().read(input)
+        return book.getLocalFile().inputStream().use { input ->
+            UmdReader().read(input)
+        }
     }
 
     private fun upBookInfo() {
@@ -112,8 +120,9 @@ class UmdFile(var book: Book) {
         val relativeCoverUrl = Paths.get("assets", book.getUserNameSpace(), "covers", coverFile).toString()
         book.coverUrl = "/" + relativeCoverUrl
         val coverUrl = Paths.get(book.workRoot(), "storage", relativeCoverUrl).toString()
+        val coverData = umdBook?.cover?.coverData ?: return
         if (!File(coverUrl).exists()) {
-            FileUtils.writeBytes(coverUrl, umdBook!!.cover.coverData)
+            FileUtils.writeBytes(coverUrl, coverData)
         }
     }
 

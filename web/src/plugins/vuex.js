@@ -99,44 +99,72 @@ export default new Vuex.Store({
       });
     },
     updateShelfBook(state, book) {
-      const index = state.shelfBooks.findIndex(v => v.bookUrl === book.bookUrl);
+      const targetUrl = book.oldBookUrl || book.bookUrl;
+      let index = state.shelfBooks.findIndex(v => v.bookUrl === targetUrl);
+      if (index < 0 && book.bookUrl) {
+        index = state.shelfBooks.findIndex(v => v.bookUrl === book.bookUrl);
+      }
+      if (index < 0 && book.name) {
+        index = state.shelfBooks.findIndex(
+          v => v.name === book.name && (v.author || "") === (book.author || "")
+        );
+      }
       if (index >= 0) {
+        const prev = state.shelfBooks[index];
         state.shelfBooks[index] = {
-          ...state.shelfBooks[index],
+          ...prev,
           ...{
-            author: book.author || state.shelfBooks[index].author,
-            bookUrl: book.bookUrl || state.shelfBooks[index].bookUrl,
-            coverUrl: book.coverUrl || state.shelfBooks[index].coverUrl,
-            tocUrl: book.tocUrl || state.shelfBooks[index].tocUrl,
-            charset: book.charset || state.shelfBooks[index].charset,
+            author:
+              typeof book.author !== "undefined" ? book.author : prev.author,
+            bookUrl: book.bookUrl || prev.bookUrl,
+            coverUrl: book.coverUrl || prev.coverUrl,
+            tocUrl:
+              typeof book.tocUrl !== "undefined" ? book.tocUrl : prev.tocUrl,
+            charset:
+              typeof book.charset !== "undefined" ? book.charset : prev.charset,
             customCoverUrl:
-              book.customCoverUrl || state.shelfBooks[index].customCoverUrl,
+              typeof book.customCoverUrl !== "undefined" &&
+              book.customCoverUrl !== null
+                ? book.customCoverUrl
+                : prev.customCoverUrl,
             canUpdate:
               typeof book.canUpdate === "undefined"
-                ? state.shelfBooks[index].canUpdate
+                ? prev.canUpdate
                 : book.canUpdate,
             durChapterIndex:
-              book.durChapterIndex || state.shelfBooks[index].durChapterIndex,
+              typeof book.durChapterIndex !== "undefined" &&
+              book.durChapterIndex !== null
+                ? book.durChapterIndex
+                : prev.durChapterIndex,
             durChapterPos:
-              book.durChapterPos || state.shelfBooks[index].durChapterPos,
-            durChapterTime:
-              book.durChapterTime || state.shelfBooks[index].durChapterTime,
+              typeof book.durChapterPos !== "undefined" &&
+              book.durChapterPos !== null
+                ? book.durChapterPos
+                : prev.durChapterPos,
+            durChapterTime: book.durChapterTime || prev.durChapterTime,
             durChapterTitle:
-              book.durChapterTitle || state.shelfBooks[index].durChapterTitle,
-            kind: book.kind || state.shelfBooks[index].kind,
-            intro: book.intro || state.shelfBooks[index].intro,
-            lastCheckTime:
-              book.lastCheckTime || state.shelfBooks[index].lastCheckTime,
+              typeof book.durChapterTitle !== "undefined" &&
+              book.durChapterTitle !== null
+                ? book.durChapterTitle
+                : prev.durChapterTitle,
+            kind: book.kind || prev.kind,
+            intro: book.intro || prev.intro,
+            lastCheckTime: book.lastCheckTime || prev.lastCheckTime,
             latestChapterTitle:
-              book.latestChapterTitle ||
-              state.shelfBooks[index].latestChapterTitle,
-            name: book.name || state.shelfBooks[index].name,
-            origin: book.origin || state.shelfBooks[index].origin,
-            originName: book.originName || state.shelfBooks[index].originName,
+              typeof book.latestChapterTitle !== "undefined" &&
+              book.latestChapterTitle !== null
+                ? book.latestChapterTitle
+                : prev.latestChapterTitle,
+            name: book.name || prev.name,
+            origin: book.origin || prev.origin,
+            originName: book.originName || prev.originName,
             totalChapterNum:
-              book.totalChapterNum || state.shelfBooks[index].totalChapterNum,
-            type: book.type || state.shelfBooks[index].type,
-            group: book.group || state.shelfBooks[index].group
+              typeof book.totalChapterNum !== "undefined" &&
+              book.totalChapterNum !== null
+                ? book.totalChapterNum
+                : prev.totalChapterNum,
+            type: typeof book.type !== "undefined" ? book.type : prev.type,
+            group: typeof book.group !== "undefined" ? book.group : prev.group
           }
         };
         state.shelfBooks = [].concat(state.shelfBooks);

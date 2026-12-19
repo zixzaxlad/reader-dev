@@ -44,3 +44,5 @@ out
 /bin
 /file-uploads
 node_modules
+*.tar
+.dashboard/

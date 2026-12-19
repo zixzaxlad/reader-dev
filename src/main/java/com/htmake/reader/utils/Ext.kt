@@ -53,10 +53,11 @@ fun File.unzip(descDir: String): Boolean {
         return false
     }
     val buffer = ByteArray(1024)
+    var zf: ZipFile? = null
     var outputStream: OutputStream? = null
     var inputStream: InputStream? = null
     try {
-        val zf = ZipFile(this.toString())
+        zf = ZipFile(this.toString())
         val entries = zf.entries()
         while (entries.hasMoreElements()) {
             val zipEntry: ZipEntry = entries.nextElement() as ZipEntry
@@ -82,8 +83,9 @@ fun File.unzip(descDir: String): Boolean {
     } catch(e: Exception) {
         e.printStackTrace()
     } finally {
-        inputStream?.close()
-        outputStream?.close()
+        try { inputStream?.close() } catch (_: Exception) {}
+        try { outputStream?.close() } catch (_: Exception) {}
+        try { zf?.close() } catch (_: Exception) {}
     }
     return false
 }

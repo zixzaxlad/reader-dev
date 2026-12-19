@@ -41,6 +41,13 @@ class CbzFile(var book: Book) {
         }
 
         @Synchronized
+        fun clearCache(bookUrl: String? = null) {
+            if (bookUrl == null || cFile?.book?.bookUrl == bookUrl) {
+                cFile = null
+            }
+        }
+
+        @Synchronized
         fun upBookInfo(book: Book, onlyCover: Boolean = false) {
             if (onlyCover) {
                 return getCbzFile(book).updateCover()
@@ -56,29 +63,31 @@ class CbzFile(var book: Book) {
         if (cover != null || info != null) {
             return Pair(info, cover)
         }
-        val zf = ZipFile(book.getLocalFile())
-        val entries = zf.entries()
-        val imageExt = listOf("jpg", "jpeg", "gif", "png", "bmp", "webp", "svg")
+        ZipFile(book.getLocalFile()).use { zf ->
+            val entries = zf.entries()
+            val imageExt = listOf("jpg", "jpeg", "gif", "png", "bmp", "webp", "svg")
 
-        while (entries.hasMoreElements()) {
-            val zipEntry: ZipEntry = entries.nextElement() as ZipEntry
+            while (entries.hasMoreElements()) {
+                val zipEntry: ZipEntry = entries.nextElement() as ZipEntry
 
-            if (!zipEntry.isDirectory) {
-                val name = zipEntry.name
-                if (name.equals("ComicInfo.xml")) {
-                    // 解析书籍信息
-                    var inputStream = zf.getInputStream(zipEntry)
-                    info = xml2map(inputStream)
-                } else if (cover == null) {
-                    // 解析第一张图片
-                    val ext = getFileExtetion(name).lowercase()
-                    if (imageExt.contains(ext)) {
-                        cover = zf.getInputStream(zipEntry)
+                if (!zipEntry.isDirectory) {
+                    val name = zipEntry.name
+                    if (name.equals("ComicInfo.xml")) {
+                        // 解析书籍信息
+                        zf.getInputStream(zipEntry).use { inputStream ->
+                            info = xml2map(inputStream)
+                        }
+                    } else if (cover == null) {
+                        // 解析第一张图片
+                        val ext = getFileExtetion(name).lowercase()
+                        if (imageExt.contains(ext)) {
+                            cover = zf.getInputStream(zipEntry).use { it.readBytes().inputStream() }
+                        }
                     }
                 }
-            }
-            if (cover != null && info != null) {
-                break;
+                if (cover != null && info != null) {
+                    break;
+                }
             }
         }
 
@@ -116,17 +125,18 @@ class CbzFile(var book: Book) {
 
     private fun getChapterList(): ArrayList<BookChapter> {
         val chapterList = ArrayList<BookChapter>()
-        val zf = ZipFile(book.getLocalFile())
-        val entries = zf.entries()
         var imageFileList = arrayListOf<String>();
-        while (entries.hasMoreElements()) {
-            val zipEntry: ZipEntry = entries.nextElement() as ZipEntry
+        ZipFile(book.getLocalFile()).use { zf ->
+            val entries = zf.entries()
+            while (entries.hasMoreElements()) {
+                val zipEntry: ZipEntry = entries.nextElement() as ZipEntry
 
-            if (!zipEntry.isDirectory) {
-                val name = zipEntry.name
-                if (!name.endsWith(".xml")) {
-                    // 只获取图片文件
-                    imageFileList.add(name)
+                if (!zipEntry.isDirectory) {
+                    val name = zipEntry.name
+                    if (!name.endsWith(".xml")) {
+                        // 只获取图片文件
+                        imageFileList.add(name)
+                    }
                 }
             }
         }
